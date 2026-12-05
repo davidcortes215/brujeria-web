@@ -59,8 +59,8 @@
 
   /* --- Formulario de contacto: envío AJAX por DOBLE canal --------------
      Cada solicitud se envía a la vez por dos vías INDEPENDIENTES:
-       · Canal 1: Web3Forms  -> hola@brujeria.pro (Zoho)
-       · Canal 2: FormSubmit -> davidcortes215@gmail.com (Gmail)
+       · Canal 1: Web3Forms  -> buzón principal
+       · Canal 2: FormSubmit -> buzón de respaldo
      Servicios y buzones distintos: si uno falla, el otro entrega igual.
      El mensaje de éxito SOLO se muestra si AL MENOS un canal confirma la
      recepción. Si fallan los dos, el visitante ve un error claro y una vía
@@ -70,7 +70,7 @@
   if (form && window.fetch) {
     var statusEl = document.getElementById('form-status');
     var btn = form.querySelector('.submit-btn');
-    var GMAIL_ENDPOINT = 'https://formsubmit.co/ajax/3276e5d88b62ff8e478762c92c5d5f66';
+    var BACKUP_ENDPOINT = 'https://formsubmit.co/ajax/3276e5d88b62ff8e478762c92c5d5f66';
 
     var showError = function (originalText) {
       btn.disabled = false;
@@ -96,13 +96,13 @@
 
       var get = function (n) { var el = form.querySelector('[name="' + n + '"]'); return el ? el.value : ''; };
 
-      // Canal 1: Web3Forms -> Zoho (FormData completo del formulario)
-      var toZoho = fetch('https://api.web3forms.com/submit', { method: 'POST', body: new FormData(form) })
+      // Canal 1: Web3Forms -> buzón principal (FormData completo del formulario)
+      var toPrincipal = fetch('https://api.web3forms.com/submit', { method: 'POST', body: new FormData(form) })
         .then(function (r) { return r.json(); })
         .then(function (d) { return !!(d && d.success); })
         .catch(function () { return false; });
 
-      // Canal 2: FormSubmit -> Gmail (servicio y buzón independientes)
+      // Canal 2: FormSubmit -> buzón de respaldo (servicio y buzón independientes)
       var fd2 = new FormData();
       fd2.append('email', get('email'));
       fd2.append('Empresa', get('Empresa'));
@@ -111,12 +111,12 @@
       fd2.append('_subject', 'Nuevo contacto desde la web de BrujerIA');
       fd2.append('_template', 'table');
       fd2.append('_captcha', 'false');
-      var toGmail = fetch(GMAIL_ENDPOINT, { method: 'POST', headers: { 'Accept': 'application/json' }, body: fd2 })
+      var toRespaldo = fetch(BACKUP_ENDPOINT, { method: 'POST', headers: { 'Accept': 'application/json' }, body: fd2 })
         .then(function (r) { return r.json(); })
         .then(function (d) { return !!(d && (d.success === 'true' || d.success === true)); })
         .catch(function () { return false; });
 
-      Promise.all([toZoho, toGmail]).then(function (res) {
+      Promise.all([toPrincipal, toRespaldo]).then(function (res) {
         if (res[0] || res[1]) {
           // al menos un canal confirmó la recepción
           window.location.href = 'gracias.html';

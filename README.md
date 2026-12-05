@@ -1,17 +1,23 @@
 # Web de BrujerIA
 
-Sitio estático de una página construido siguiendo el **BrujerIA Brand Book v3**.
+Sitio estático de [brujeria.pro](https://brujeria.pro), construido siguiendo el **BrujerIA Brand Book v3**.
 
 ## Estructura
 
 ```
-brujeria-web/
-├── index.html          Página principal (manifiesto, propósito, servicios, proceso, principios, contacto)
+├── index.html          Portada (manifiesto, propósito, servicios, proceso, Nevko, herramienta, principios, contacto)
 ├── gracias.html        Confirmación tras enviar el formulario de contacto
 ├── 404.html            Página de error autocontenida (GitHub Pages la sirve automáticamente)
+├── aviso-legal.html    Aviso legal
+├── privacidad.html     Política de privacidad
+├── hoja/               Enlace corto brujeria.pro/hoja: redirige a descargas/mapa-de-un-proceso.pdf
+├── nevko/              Demo de Nevko: copia de dist-demo de su proyecto, salvo nevko/index.html,
+│                       que se mantiene aquí (al actualizar, copiar todo menos ese archivo)
+├── descargas/          Imágenes y PDF de las publicaciones, y material descargable
 ├── css/styles.css      Estilos (Space Grotesk + Space Mono vía Google Fonts)
-├── js/main.js          Mejora progresiva: revelado sutil y sección activa en la navegación
-└── assets/             Logotipo, trazo, favicon y og-image extraídos del brand book
+├── js/main.js          Mejora progresiva: revelado sutil, sección activa en la navegación y envío del formulario
+├── assets/             Logotipo, trazo, favicon y og-image extraídos del brand book
+└── CNAME               Dominio propio (brujeria.pro)
 ```
 
 ## Reglas de marca aplicadas
@@ -24,18 +30,23 @@ brujeria-web/
 
 ## Formulario de contacto
 
-El formulario envía los datos mediante [FormSubmit](https://formsubmit.co) (gratuito,
-sin cuenta): cada envío llega por correo al buzón del propietario con el asunto
-"Nuevo contacto desde la web de BrujerIA". El `action` usa el alias aleatorio de
-FormSubmit para no exponer la dirección real en el código. El visitante no necesita
-iniciar sesión. Incluye campo honeypot antispam y redirige a `gracias.html` tras el
-envío. Cuando exista `hola@brujeria.es`, basta con cambiar el `action` del formulario
-en `index.html` por el nuevo buzón (y reactivar FormSubmit desde ese buzón).
+Cada envío sale a la vez por dos servicios independientes, cada uno hacia un buzón
+distinto, para que la caída de uno no haga perder el mensaje:
+
+1. [Web3Forms](https://web3forms.com): es el `action` del formulario, así que también
+   funciona sin JavaScript (POST normal con redirección a `gracias.html`).
+2. [FormSubmit](https://formsubmit.co): por JavaScript, como respaldo, a través de un
+   alias aleatorio.
+
+Con JavaScript, el visitante solo pasa a `gracias.html` si al menos uno de los dos
+confirma la recepción; si fallan ambos, ve un error con una vía alternativa
+(hola@brujeria.pro), nunca un falso «enviado». Incluye una casilla oculta antispam.
 
 ## Publicación
 
-Es un sitio 100 % estático: puede subirse tal cual a cualquier hosting
-(Netlify, Vercel, GitHub Pages, un servidor propio…). No requiere build.
+Sitio 100 % estático, sin build, publicado con GitHub Pages desde la rama `main`
+con el dominio del archivo `CNAME`. Para verlo en local basta con abrir `index.html`
+en el navegador o servir la carpeta con cualquier servidor estático.
 
-Para verlo en local basta con abrir `index.html` en el navegador
-o servir la carpeta con cualquier servidor estático.
+Al cambiar `css/styles.css` o `js/main.js`, sube el número `?v=` con el que los
+enlaza cada página para que los navegadores no usen la versión antigua.
