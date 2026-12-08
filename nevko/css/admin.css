@@ -1865,6 +1865,15 @@
   box-shadow: 0 0 0 1px var(--warning) inset;
 }
 
+/* Demo only: «Vaciar antes el catálogo de ejemplo», inside the notice about the sample catalogue */
+.adm-sample-choice {
+  align-items: flex-start;
+}
+
+.adm-sample-choice:focus-within {
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
 /* Floating commit bar at the bottom of the review */
 .adm-commit-bar {
   position: sticky;

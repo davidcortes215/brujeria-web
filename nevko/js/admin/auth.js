@@ -6,6 +6,9 @@
 
 import { request } from '../api.js';
 import { button } from '../components.js';
+// demoDataPlace (added 2026-12) is read from the namespace: a page that still holds an older
+// demo.js in memory (opened before an update) then loads this module without a SyntaxError.
+import * as demoBuild from '../demo.js';
 import { demoPin } from '../demo.js';
 import { h, replace } from '../dom.js';
 import { icon } from '../icons.js';
@@ -99,7 +102,7 @@ export function mountAuth(root, { configured, onToken }) {
             isSetup
               ? 'Guarda el PIN en un lugar seguro: solo lo conoce quien lo crea.'
               : demoPin('admin')
-                ? 'Los cambios de la demostración se guardan solo en este dispositivo.'
+                ? `Los cambios de la demostración se guardan solo ${demoBuild.demoDataPlace?.().long ?? 'en este navegador'}.`
                 : 'Si no conoces el PIN, pídeselo al responsable del taller.',
           ),
     );

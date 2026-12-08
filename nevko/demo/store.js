@@ -6,16 +6,24 @@
 //           kept in memory, changed under a lease (beginChange()) and mirrored to localStorage,
 //           so a later visit without `db` still has recent data.
 //   local   No `db` (a plain copy of the page, a viewer without the capability, or a failure):
-//           the seed of seed.js, kept in memory and saved to localStorage, per device. Storage
-//           may be missing or throw (private mode, sandboxed frames): the demo then works in
-//           memory until the page closes. Several tabs share the saved state: a tab reloads it
-//           when another one saved a newer revision.
+//           the seed of seed.js, kept in memory and saved to localStorage, per browser (on
+//           iOS, a web app opened from the home screen has its own storage, apart from Safari).
+//           When this visit cannot save at all (no storage: sandboxed frames, blocked site
+//           data; or the browser refuses the first save) the demo works in memory until the
+//           page closes, and says so. When a later write fails (storage full), save() reports
+//           it and the backend undoes the change (discardUnsaved()) and answers with an error.
+//           A state saved by a newer build of the demo, found at load or saved by another tab
+//           while this page is open, is never written over: this page goes on in memory and
+//           says so. Several tabs share the saved state: each save carries a stamp
+//           '<rev>.<tab>' (at the start of tt.demo.state and then in tt.demo.rev), and a tab
+//           reloads the state when the saved stamp is not the one it holds, or when tt.demo.rev
+//           is missing.
 //
 // A device's own local data (from before sharing) seeds the shared data when it does not exist
 // yet; otherwise it is kept aside (tt.demo.device) and can be uploaded from Ajustes.
 
 import { codeKey, codeLoose, codeNorm, textNorm } from '../lib/normalize.js';
-import { STATE_VERSION, createEmptyState, createSeedState, migrateState } from './seed.js';
+import { STATE_VERSION, createEmptyState, createSeedState, isSampleCatalogue, migrateState } from './seed.js';
 import { SharedSync, fingerprint, openDb, plainState, sharedError, sharedFailureMessage } from './shared.js';
 
 const STATE_KEY = 'tt.demo.state';
@@ -30,10 +38,22 @@ const NOTICE_KEY = 'tt.demo.notice';
 const APP_SESSION_KEYS = ['tt.token', 'tt.adminToken', 'tt.operator'];
 const START_TIMEOUT_MS = 10_000;
 const NOTICE_DELAY_MS = 1200;
+/** The stamp written at the very start of tt.demo.state (read without parsing the whole state). */
+const STAMP_RE = /^\{"stamp":"([^"]{1,40})"/;
+// Digits only, not ending in 0: a tab of the previous build reads tt.demo.rev as a number
+// (Number('7.31415926') !== 7), so it still notices this tab's saves and reloads.
+const TAB_ID = String(Math.floor(Math.random() * 1e8)).padStart(8, '0').replace(/0+$/, '') || '1';
+
+export const STORAGE_FAILED_MESSAGE =
+  'No se ha podido guardar en este dispositivo: el navegador no tiene sitio para los datos de la demostración.';
 
 let state = null;
-let rev = 0;
+let stamp = null; // stamp of the saved state this page holds ('<rev>.<tab>'; an older build wrote '<rev>')
+let memoryOnly = false; // nothing is saved: storage refuses every write, or it holds a newer build's data
+let freshSample = false; // this visit created the sample data because the browser had none saved
 let loadedOlder = false; // the last state read from localStorage was of an older version (migrated)
+let loadedNewer = false; // the last state read from localStorage was of a newer version (left alone)
+let reloadedWithoutRev = null; // stamp already reloaded while tt.demo.rev was missing (and could not be written back)
 let sync = null; // SharedSync while the shared mode is on
 let initPromise = null;
 const remoteListeners = new Set();
@@ -83,8 +103,9 @@ function hydrate(raw) {
 }
 
 function serialize(current) {
+  const { stamp: _stamp, ...rest } = current;
   return {
-    ...current,
+    ...rest,
     tools: current.tools.map(({ id, code, location, description, active, createdAt, updatedAt }) => ({
       id,
       code,
@@ -112,6 +133,8 @@ function parseState(text) {
   if (!text) return null;
   try {
     const raw = JSON.parse(text);
+    if (raw && typeof raw === 'object') delete raw.stamp;
+    if (Number.isInteger(raw?.version) && raw.version > STATE_VERSION) loadedNewer = true;
     const current = migrateState(raw);
     if (!isValid(current)) return null;
     loadedOlder = current !== raw;
@@ -123,22 +146,55 @@ function parseState(text) {
 
 function loadStored() {
   loadedOlder = false;
+  loadedNewer = false;
   const raw = parseState(readKey(STATE_KEY));
   return raw ? hydrate(raw) : null;
 }
 
-function storedRev() {
-  return Number(readKey(REV_KEY)) || 0;
+const revOf = (value) => Number.parseInt(value ?? '', 10) || 0;
+
+/** The stamp at the start of tt.demo.state (read without parsing the whole state), or null. */
+function headStamp() {
+  return STAMP_RE.exec(readKey(STATE_KEY)?.slice(0, 64) ?? '')?.[1] ?? null;
 }
 
-/** Saves the state to localStorage; `origin` says whether it is a mirror of the shared data. */
+/**
+ * Stamp of the saved state: tt.demo.rev. When that key is missing, a new stamp is written for
+ * the saved state ('<rev in tt.demo.state + 1>.<this tab>'; not the one in tt.demo.state, which a
+ * tab of the previous build copies unchanged), so every tab reloads it once; when it does not
+ * fit, the one in tt.demo.state. Null when neither exists.
+ */
+function storedStamp() {
+  const quick = readKey(REV_KEY);
+  if (quick) return quick;
+  const found = headStamp();
+  if (!found) return null;
+  const renewed = `${revOf(found) + 1}.${TAB_ID}`;
+  return writeKey(REV_KEY, renewed) ? renewed : found;
+}
+
+/**
+ * Saves the state to localStorage; `origin` says whether it is a mirror of the shared data.
+ * Returns false when the browser refused the write (the saved state is then the previous one).
+ */
 function persistLocal(origin) {
-  if (!state) return;
-  rev = Math.max(rev, storedRev()) + 1;
-  if (writeKey(STATE_KEY, JSON.stringify(serialize(state)))) {
-    writeKey(REV_KEY, String(rev));
-    writeKey(ORIGIN_KEY, origin);
+  if (!state || memoryOnly || !storageOf('local')) return true; // nowhere to save: memory only
+  const next = `${Math.max(revOf(stamp), revOf(readKey(REV_KEY) ?? headStamp())) + 1}.${TAB_ID}`;
+  // tt.demo.state first, then tt.demo.rev (the order of the previous build). Other tabs receive
+  // the changes of localStorage key by key: one that got the new tt.demo.rev before the new
+  // state would reload the old state under the new stamp and later write over this save.
+  // A refused state leaves the previous one (nothing changed); a refused tt.demo.rev is removed
+  // (removing never fails) so that the other tabs of this build reload ("missing" in db()).
+  // Tabs of the previous build read a missing tt.demo.rev as 0 and do not reload: they see this
+  // save at the next tt.demo.rev that is written.
+  if (!writeKey(STATE_KEY, JSON.stringify({ stamp: next, ...serialize(state) }))) return false;
+  stamp = next;
+  if (!writeKey(REV_KEY, next)) {
+    writeKey(REV_KEY, null);
+    reloadedWithoutRev = next; // this tab already holds what it saved
   }
+  writeKey(ORIGIN_KEY, origin);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +221,16 @@ function showRememberedNotice() {
   writeKey(NOTICE_KEY, null, 'session');
   showNotice(message, NOTICE_DELAY_MS);
 }
+
+/** This visit works in memory only (see memoryOnly): `message` says why, once. */
+function goMemoryOnly(message, delay = NOTICE_DELAY_MS) {
+  if (memoryOnly) return;
+  memoryOnly = true;
+  showNotice(message, delay);
+}
+
+const NEWER_SAVED_MESSAGE =
+  'Este navegador tiene guardados datos de una versión más reciente de la demostración. Recarga la página para usarlos; mientras tanto, esta página no guarda los cambios.';
 
 function localNotice(err) {
   if (err?.code === 'newer_version') {
@@ -262,7 +328,11 @@ function readDeviceCopy() {
 export function initStore() {
   initPromise ??= (async () => {
     const local = loadStored();
+    // Read with the state, before waiting for `db`: if another tab saves meanwhile, the first
+    // db() sees a different stamp and reloads instead of writing over that save.
+    const localStamp = storedStamp();
     const localWasOlder = loadedOlder;
+    const localWasNewer = loadedNewer;
     const origin = readKey(ORIGIN_KEY);
     const ns = await openDb();
     if (ns) {
@@ -275,7 +345,7 @@ export function initStore() {
         if (local && origin !== 'shared' && !result.seededFromLocal && fingerprint(local) !== fingerprint(state)) {
           keepDeviceCopy(local);
         }
-        rev = storedRev();
+        stamp = storedStamp();
         persistLocal('shared');
         showRememberedNotice();
         return;
@@ -285,10 +355,21 @@ export function initStore() {
       }
     }
     state = local;
-    rev = storedRev();
-    if (!state) {
+    stamp = localStamp;
+    if (!state && localWasNewer) {
+      // Saved by a newer build (this page is an older copy): never written over.
       state = hydrate(createSeedState());
-      save();
+      goMemoryOnly(NEWER_SAVED_MESSAGE);
+    } else if (!state && !storageOf('local')) {
+      state = hydrate(createSeedState());
+      freshSample = true;
+      goMemoryOnly('Este navegador no deja guardar los datos de la demostración: funciona, pero los cambios se perderán al cerrar la página.');
+    } else if (!state) {
+      state = hydrate(createSeedState());
+      freshSample = true;
+      if (!save()) {
+        goMemoryOnly(`${STORAGE_FAILED_MESSAGE} La demostración funciona, pero los cambios se perderán al cerrar la página.`);
+      }
     } else if (localWasOlder) {
       save(); // writes the migrated state back at the current version
     }
@@ -300,22 +381,32 @@ export function initStore() {
 // ---------------------------------------------------------------------------
 // State access (backend.js)
 
-/** Current state (local mode: reloaded when another tab saved a newer one). */
+/** Current state (local mode: reloaded when another tab saved a different one). */
 export function db() {
   if (sync) return state;
   if (state) {
-    const stored = storedRev();
-    if (stored && stored !== rev) {
+    if (memoryOnly) return state;
+    // Without tt.demo.rev, storedStamp() writes a new one (every tab then reloads once). When it
+    // does not fit, the stamp comes from the start of tt.demo.state, which a tab of the previous
+    // build copies unchanged from an older save: reload then too (always safe here: every change
+    // is saved at once), but once per stamp, not on every call.
+    const missing = readKey(REV_KEY) === null;
+    const stored = storedStamp();
+    if (stored && (stored !== stamp || (missing && stored !== reloadedWithoutRev))) {
       const fresh = loadStored();
+      if (missing) reloadedWithoutRev = stored;
       if (fresh) {
         state = fresh;
-        rev = stored;
+        stamp = stored;
+      } else if (loadedNewer) {
+        // Another tab runs a newer build and saved its data: never written over from here.
+        goMemoryOnly(NEWER_SAVED_MESSAGE, 0);
       }
     }
     return state;
   }
   state = loadStored();
-  rev = storedRev();
+  stamp = storedStamp();
   if (!state) {
     state = hydrate(createSeedState());
     save();
@@ -323,10 +414,39 @@ export function db() {
   return state;
 }
 
-/** Saves the state after a change (local mode; the shared mode writes when the change ends). */
+/**
+ * Saves the state after a change (local mode; the shared mode writes when the change ends).
+ * Returns false when the browser refused to store it: call discardUnsaved() and report it.
+ */
 export function save() {
-  if (sync) return;
-  persistLocal('local');
+  if (sync) return true;
+  return persistLocal('local');
+}
+
+/** Local mode: drops the changes that could not be saved (back to the saved state). */
+export function discardUnsaved() {
+  if (sync || memoryOnly) return;
+  const saved = loadStored();
+  if (!saved) return;
+  state = saved;
+  stamp = storedStamp();
+}
+
+/** True when this visit created the sample data because the browser had none saved. */
+export function createdSample() {
+  return freshSample;
+}
+
+/** What the data holds now: { sample, tools, inUse, imports, history } (tools: active ones; inUse: open loans; history: loans ever made). */
+export function dataSummary() {
+  const current = db();
+  return {
+    sample: isSampleCatalogue(current),
+    tools: current.tools.filter((tool) => tool.active === 1).length,
+    inUse: current.checkouts.filter((c) => c.returnedAt === null).length,
+    imports: current.imports.length,
+    history: current.checkouts.length, // loans ever made (open or returned): the Historial
+  };
 }
 
 /**
@@ -376,7 +496,10 @@ export async function resetData({ empty = false } = {}) {
     );
   }
   state = hydrate(fresh);
-  save();
+  if (!save()) {
+    rememberNotice(`${STORAGE_FAILED_MESSAGE} No se ha podido ${empty ? 'vaciar el catálogo' : 'restablecer la demostración'}.`);
+    return false;
+  }
   return done;
 }
 

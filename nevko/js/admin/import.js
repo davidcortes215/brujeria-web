@@ -15,8 +15,16 @@
 // column (e.g. no Ubicación) is left out of the rows, which the server currently reads as
 // '' (it empties that field in the tools that already exist): the review and the
 // confirmation say how many and turn red.
+// Demo only for now: a file that changes nothing (every tool already there with the same
+// data) is not imported; the review says the catalogue is up to date («Nada que importar»).
+// The installed application still imports it (an entry with no changes in the history).
+// Demo only: while the catalogue is still the sample one, the diff carries `sample`
+// ({ tools, inUse }) and `emptyFirst`; the review says so and offers «Vaciar e importar»
+// (the default), which empties the sample catalogue in the same commit. On the sample
+// catalogue the commit always says which (emptyFirst true or false).
 
 import { alertBox, button, card, select, spinner, tag, unitTag } from '../components.js';
+import { isDemo } from '../demo.js';
 import { h, replace } from '../dom.js';
 import * as fmt from '../fmt.js';
 import { icon } from '../icons.js';
@@ -261,6 +269,50 @@ function erasedSentence({ role, count, exact }) {
   const what = FIELD_NAMES[role];
   if (!exact) return `Se borrará ${what} de hasta ${fmt.tools(count)} que ya existen.`;
   return count === 1 ? `Se borrará ${what} de 1 útil que ya existe.` : `Se borrará ${what} de ${fmt.number(count)} útiles que ya existen.`;
+}
+
+/** 'El catálogo actual es el de ejemplo (180 útiles, 9 en uso)' (demo only). */
+function sampleTitle(sample) {
+  return `El catálogo actual es el de ejemplo (${fmt.tools(sample.tools)}, ${fmt.number(sample.inUse)} en uso)`;
+}
+
+/**
+ * Demo only: what happens to the sample tools when the catalogue is not emptied first (merge:
+ * they stay; replace: those missing from the file are deactivated, counted by the diff).
+ */
+function sampleKeptText(session) {
+  const replacing = session.mode === 'replace';
+  const c = session.diff?.sample && session.diff.emptyFirst === false ? session.diff.counts : null;
+  // Tools in the file (the same with or without emptying first): 0 cannot be imported.
+  const valid = session.diff ? validCount(session.diff) : null;
+  if (valid === 0) return 'Tu archivo no tiene útiles válidos: no cambia nada y se conservan los préstamos de ejemplo.';
+  const one = valid === 1;
+  if (c && !c.new && !c.updated && !(replacing && c.missing)) {
+    if (!c.missing) return 'Tu archivo coincide con el catálogo de ejemplo: no cambia nada y se conservan sus préstamos.';
+    return one
+      ? 'El útil de tu archivo ya está en el de ejemplo, sin cambios: no cambia nada y se conservan sus préstamos.'
+      : 'Todos los útiles de tu archivo ya están en el de ejemplo, sin cambios: no cambia nada y se conservan sus préstamos.';
+  }
+  // Some of the file's tools may not change (c.unchanged): then only those that change are updated.
+  const updated = c?.unchanged ? 'se actualizan los que cambian' : 'se actualizan';
+  if (!replacing) {
+    if (c && !c.new) {
+      return one
+        ? 'El útil de tu archivo ya está en el de ejemplo: se actualiza y conserva sus préstamos.'
+        : `Todos los útiles de tu archivo ya están en el de ejemplo: ${updated} y conservan sus préstamos.`;
+    }
+    return one
+      ? 'El útil de tu archivo se sumará a los de ejemplo, que se conservan con sus préstamos.'
+      : 'Los útiles de tu archivo se sumarán a los de ejemplo, que se conservan con sus préstamos.';
+  }
+  if (!c) return 'Los útiles de ejemplo que no estén en tu archivo se darán de baja.';
+  if (!c.missing) {
+    return c.updated
+      ? `Todos los útiles de ejemplo están en tu archivo: ${updated} y conservan sus préstamos.`
+      : 'Todos los útiles de ejemplo están en tu archivo: se conservan con sus préstamos.';
+  }
+  const inUse = c.missingInUse ? `, ${c.missingInUse === 1 ? '1 de ellos en uso' : `${fmt.number(c.missingInUse)} de ellos en uso`}` : '';
+  return `Los útiles de ejemplo que no estén en tu archivo se darán de baja (${fmt.number(c.missing)}${inUse}).`;
 }
 
 /** Tools that the import would leave in the catalogue (new + updated + unchanged). */
@@ -662,6 +714,51 @@ export function mountImport(root, env) {
       mappingNote.hidden = !note;
     }
 
+    // Demo only: the catalogue is still the sample one ---------------------------------------
+    const sampleCheck = h('input', {
+      type: 'checkbox',
+      checked: s().emptyFirst !== false,
+      onChange: () => {
+        // A diff still on its way was made with the other choice: it must not bring it back.
+        diffController?.abort();
+        diffController = null;
+        s().emptyFirst = sampleCheck.checked;
+        s().diff = null;
+        s().diffError = null;
+        renderSample();
+        renderDiff();
+        renderCommit();
+        diffSoon();
+      },
+    });
+    const sampleChoice = h(
+      'label.choice.adm-sample-choice',
+      sampleCheck,
+      h(
+        'span.adm-choice-text',
+        h('span.adm-choice-title', 'Vaciar antes el catálogo de ejemplo'),
+        h('span.adm-choice-desc', 'Se quitan sus útiles, préstamos, listas e historial. Los operarios se mantienen.'),
+      ),
+    );
+    const sampleAlert = alertBox({ type: 'warning', title: ' ', text: ' ', action: sampleChoice });
+    const sampleTitleEl = sampleAlert.querySelector('.alert-title');
+    const sampleTextEl = sampleAlert.querySelector('.alert-text');
+    const sampleSection = h('div.adm-section.adm-sample', { hidden: true }, sampleAlert);
+
+    function renderSample() {
+      const sample = s().sample ?? null;
+      sampleSection.hidden = !sample;
+      if (!sample) return;
+      const empty = s().emptyFirst !== false;
+      const nothingValid = Boolean(s().diff) && validCount(s().diff) === 0; // cannot be imported: nothing is emptied
+      sampleTitleEl.textContent = sampleTitle(sample);
+      sampleTextEl.textContent = empty && !nothingValid
+        ? `Se vaciará antes de importar: el catálogo quedará solo con ${validCount(s().diff) === 1 ? 'el útil' : 'los útiles'} de tu archivo.`
+        : sampleKeptText(s());
+      sampleCheck.checked = empty;
+      sampleChoice.classList.toggle('is-selected', empty);
+    }
+
     // Differences ------------------------------------------------------------------------
     const diffBody = h('div.adm-diff');
     const diffCard = card({
@@ -749,17 +846,23 @@ export function mountImport(root, env) {
       const session = s();
       const hasCode = session.roles.includes('code');
       const count = validCount(session.diff);
-      const ready = hasCode && session.diff && !session.diffPending && count > 0 && !session.committing;
+      const upToDate = nothingToImport(session);
+      const emptyFirst = count > 0 && emptiesSample(session); // nothing valid: nothing is emptied either
+      const ready = hasCode && session.diff && !session.diffPending && count > 0 && !upToDate && !session.committing;
       if (!session.committing) commitButton.disabled = !ready;
-      commitButton.querySelector('.btn-label').textContent = session.diff && hasCode ? `Importar ${fmt.tools(count)}` : 'Importar';
+      let label = 'Importar';
+      if (session.diff && hasCode) label = upToDate ? 'Nada que importar' : `${emptyFirst ? 'Vaciar e importar' : 'Importar'} ${fmt.tools(count)}`;
+      commitButton.querySelector('.btn-label').textContent = label;
       let text;
       if (!hasCode) text = 'Asigna la columna Código para continuar.';
       else if (session.diffPending || (!session.diff && !session.diffError)) text = 'Comparando con el catálogo…';
       else if (session.diffError && !session.diff) text = 'No se han podido calcular los cambios.';
       else if (count === 0) text = 'No hay ninguna fila válida para importar.';
+      else if (upToDate) text = upToDateText(count);
       else {
         const erased = erasedFields(session);
-        text = `${IMPORT_MODE_LABELS[session.mode]} · ${changeSummary(session.diff, session.mode)}`;
+        const what = emptyFirst ? 'Se vacía el catálogo de ejemplo' : IMPORT_MODE_LABELS[session.mode];
+        text = `${what} · ${changeSummary(session.diff, session.mode)}`;
         if (erased.length) text += ` · ${erased.map((item) => `se borrará ${FIELD_NAMES[item.role]} de ${exactCount(item)}`).join(' y ')}`;
       }
       commitInfo.textContent = text;
@@ -767,6 +870,7 @@ export function mountImport(root, env) {
     }
 
     function renderDiff() {
+      renderSample();
       replace(diffBody, diffContent(s()));
       diffBody.classList.toggle('is-busy', Boolean(s().diffPending && s().diff));
       syncModes();
@@ -775,7 +879,7 @@ export function mountImport(root, env) {
     /** Busy state while the import is being applied (every control that changes the review is locked). */
     function setCommitting(busy) {
       ui.setBusy(commitButton, busy);
-      for (const control of [...content.querySelectorAll('select, input[type=radio], .adm-change-file, .adm-commit-cancel')]) control.disabled = busy;
+      for (const control of [...content.querySelectorAll('select, input[type=radio], input[type=checkbox], .adm-change-file, .adm-commit-cancel')]) control.disabled = busy;
     }
 
     view = { updatePreview, renderDiff, renderCommit, syncModes, setCommitting };
@@ -783,7 +887,7 @@ export function mountImport(root, env) {
     renderDiff();
     renderCommit();
 
-    return [summary, h('div.adm-section', preview), h('div.adm-section', diffCard), h('div.adm-section', modeCard), commitBar];
+    return [summary, sampleSection, h('div.adm-section', preview), h('div.adm-section', diffCard), h('div.adm-section', modeCard), commitBar];
   }
 
   function warningList(warnings) {
@@ -843,13 +947,16 @@ export function mountImport(root, env) {
     view?.renderCommit();
     try {
       const diff = await adminRequest('POST', '/admin/import/diff', {
-        body: { rows: buildRows(session.parse, session.roles) },
+        body: { rows: buildRows(session.parse, session.roles), emptyFirst: session.sample ? session.emptyFirst : undefined },
         signal: mine.signal,
         timeout: DIFF_TIMEOUT_MS,
       });
       if (destroyed || diffController !== mine || s() !== session) return;
       session.diff = diff;
       session.diffError = null;
+      // Demo only: the sample catalogue (the diff was made against an empty one when emptyFirst).
+      session.sample = diff?.sample ?? null;
+      session.emptyFirst = session.sample ? diff.emptyFirst === true : undefined;
     } catch (err) {
       if (destroyed || diffController !== mine || s() !== session || err.code === 'ABORTED' || err.status === 401) return;
       session.diffError = err;
@@ -858,6 +965,23 @@ export function mountImport(root, env) {
     diffController = null;
     view?.renderDiff();
     view?.renderCommit();
+  }
+
+  /** Demo only: the commit empties the sample catalogue first («Vaciar e importar»). */
+  function emptiesSample(session) {
+    return Boolean(session.sample && session.diff?.sample && session.emptyFirst === true);
+  }
+
+  /** Demo only: the file has valid rows but changes nothing in the catalogue. */
+  function nothingToImport(session) {
+    return isDemo() && validCount(session.diff) > 0 && realChangeCount(session) === 0;
+  }
+
+  /** 'El catálogo ya está al día: los 1500 útiles del archivo ya están y no cambia nada.' */
+  function upToDateText(count) {
+    return count === 1
+      ? 'El catálogo ya está al día: el útil del archivo ya está y no cambia nada.'
+      : `El catálogo ya está al día: los ${fmt.number(count)} útiles del archivo ya están y no cambia nada.`;
   }
 
   function exactCount({ count, exact }) {
@@ -913,6 +1037,9 @@ export function mountImport(root, env) {
     );
 
     const sections = [stats];
+    if (nothingToImport(session)) {
+      sections.push(alertBox({ type: 'success', title: 'Nada que importar', text: upToDateText(validCount(session.diff)) }));
+    }
     const erased = erasedFields(session);
     if (erased.length) {
       sections.push(
@@ -1140,9 +1267,11 @@ export function mountImport(root, env) {
     const diff = session.diff;
     if (!diff || !session.roles.includes('code') || session.diffPending) return;
     const count = validCount(diff);
-    if (count === 0) return;
+    if (count === 0 || nothingToImport(session)) return;
     const c = diff.counts;
     const isReplace = session.mode === 'replace';
+    const sample = session.sample && diff.sample ? diff.sample : null;
+    const emptyFirst = emptiesSample(session);
     const updatedNotes = [
       c.renamed ? plural(c.renamed, '1 con el código escrito de otra forma', (n) => `${n} con el código escrito de otra forma`) : null,
       c.reactivated ? plural(c.reactivated, '1 se reactiva', (n) => `${n} se reactivan`) : null,
@@ -1173,9 +1302,18 @@ export function mountImport(root, env) {
     ].filter(Boolean);
 
     const confirmed = await ui.confirm({
-      title: isReplace ? '¿Sustituir el catálogo?' : '¿Importar el catálogo?',
+      title: emptyFirst ? '¿Vaciar el ejemplo e importar?' : isReplace ? '¿Sustituir el catálogo?' : '¿Importar el catálogo?',
       message: h(
         'div.stack.stack-sm',
+        sample
+          ? alertBox({
+              type: 'warning',
+              title: sampleTitle(sample),
+              text: emptyFirst
+                ? 'Antes de importar se quitan sus útiles, préstamos, listas e historial. Los operarios se mantienen.'
+                : sampleKeptText(session),
+            })
+          : null,
         h('ul.adm-confirm-list', lines.map((line) => h('li', line))),
         erased.length
           ? alertBox({
@@ -1205,8 +1343,8 @@ export function mountImport(root, env) {
             })
           : null,
       ),
-      confirmLabel: `Importar ${fmt.tools(count)}`,
-      danger: (isReplace && c.missing > 0) || erased.length > 0,
+      confirmLabel: `${emptyFirst ? 'Vaciar e importar' : 'Importar'} ${fmt.tools(count)}`,
+      danger: emptyFirst || (isReplace && c.missing > 0) || erased.length > 0,
       icon: 'upload',
     });
     if (!confirmed || destroyed || s() !== session || session.committing) return;
@@ -1220,7 +1358,13 @@ export function mountImport(root, env) {
     let result;
     try {
       result = await adminRequest('POST', '/admin/import/commit', {
-        body: { rows: buildRows(session.parse, session.roles), mode: session.mode, filename: session.file?.name ?? null },
+        body: {
+          rows: buildRows(session.parse, session.roles),
+          mode: session.mode,
+          filename: session.file?.name ?? null,
+          // Demo only: on the sample catalogue the choice is always explicit (true or false).
+          ...(sample ? { emptyFirst } : {}),
+        },
         timeout: COMMIT_TIMEOUT_MS,
       });
     } catch (err) {
@@ -1235,7 +1379,7 @@ export function mountImport(root, env) {
     session.committing = false;
     if (s() !== session) return;
     // Kept even if the admin left the page meanwhile: the result is shown on return.
-    env.store.session = { phase: 'done', file: session.file, mode: session.mode, result };
+    env.store.session = { phase: 'done', file: session.file, mode: session.mode, emptied: emptyFirst, result };
     if (!destroyed) render({ focus: true });
   }
 
@@ -1248,7 +1392,10 @@ export function mountImport(root, env) {
       { 'aria-labelledby': 'adm-import-done' },
       h('div.adm-done-icon', icon('check-circle', { size: 30 })),
       h('h1.adm-done-title#adm-import-done', { tabIndex: -1 }, 'Catálogo importado'),
-      h('p.adm-done-text', `${session.file?.name ?? 'Archivo'} · ${IMPORT_MODE_LABELS[session.mode] ?? ''}`),
+      h(
+        'p.adm-done-text',
+        `${session.file?.name ?? 'Archivo'} · ${session.emptied ? 'Se vació antes el catálogo de ejemplo' : IMPORT_MODE_LABELS[session.mode] ?? ''}`,
+      ),
       h(
         'div.adm-stats.adm-done-stats',
         stat('Añadidos', r.inserted, 'success'),

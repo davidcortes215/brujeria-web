@@ -13,6 +13,9 @@ import {
   isDemo,
   isSharedDemo,
 } from '../demo.js';
+// Exports added after 2026-12 are read from the namespace: a page that still holds an older
+// demo.js in memory (opened before an update) then loads this module without a SyntaxError.
+import * as demoBuild from '../demo.js';
 import { h, replace, svgFromString } from '../dom.js';
 import { icon } from '../icons.js';
 import { THEME_OPTIONS, getTheme, onThemeChange, setTheme } from '../theme.js';
@@ -350,7 +353,7 @@ export function mountSettings(root) {
       title: 'Demostración',
       subtitle: shared
         ? 'Los datos se comparten entre tus dispositivos: lo que cambies en uno se ve en los demás al momento.'
-        : 'Los datos de ejemplo y tus cambios se guardan solo en este dispositivo.',
+        : `Los datos de la demostración se guardan solo ${demoBuild.demoDataPlace?.().long ?? 'en este navegador'}.`,
       body: h(
         'div.stack.stack-sm',
         shared

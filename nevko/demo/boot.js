@@ -1,18 +1,22 @@
 // Entry point of the demonstration page (demo/index.html): installs the in-browser
 // backend (mock-api.js, which first loads the data: shared between the user's devices when
-// the viewer serves `db`, otherwise from this device), shows the demo ribbon and starts the
-// application.
+// the viewer serves `db`, otherwise from this browser), shows the demo ribbon and starts the
+// application. The ribbon says where the data is kept (this browser, or a home-screen web app,
+// which on iPhone keeps its own data apart from Safari); a home-screen app that had to start
+// from the sample data says so once.
 
-import { confirmResetDemo } from '../js/demo.js';
+import * as demoBuild from '../js/demo.js';
 import { h } from '../js/dom.js';
 import { icon } from '../js/icons.js';
 import { installDemo } from './mock-api.js';
 
 /** [long, short] text after «Demostración» (the short one on narrow screens). */
-const RIBBON_TEXTS = {
-  shared: [' · datos compartidos entre tus dispositivos', ' · datos compartidos'],
-  local: [' · datos de ejemplo guardados solo en este dispositivo', ' · solo en este dispositivo'],
-};
+function ribbonTexts(mode) {
+  if (mode === 'shared') return [' · datos compartidos entre tus dispositivos', ' · datos compartidos'];
+  const place = demoBuild.demoDataPlace?.() ?? { long: 'en este navegador', short: 'en este navegador' };
+  return [` · datos guardados solo ${place.long}`, place.ribbon ?? ` · solo ${place.short}`];
+}
+const START_NOTICE_DELAY_MS = 1200;
 
 // Contact link of the ribbon (demo only: the real application has no ribbon).
 const CONTACT_URL = 'https://brujeria.pro/#contacto';
@@ -30,7 +34,7 @@ function ribbon() {
   const long = h('span.demo-ribbon-long');
   const short = h('span.demo-ribbon-short');
   const setMode = (mode) => {
-    const [longText, shortText] = RIBBON_TEXTS[mode] ?? RIBBON_TEXTS.local;
+    const [longText, shortText] = ribbonTexts(mode);
     long.textContent = longText;
     short.textContent = shortText;
   };
@@ -46,9 +50,9 @@ function ribbon() {
       'button.demo-ribbon-btn',
       {
         type: 'button',
-        title: 'Volver a los datos de ejemplo',
-        'aria-label': 'Restablecer la demostración',
-        onClick: () => void confirmResetDemo(),
+        title: 'Restablecer: volver a los datos de ejemplo',
+        'aria-label': 'Restablecer la demostración (volver a los datos de ejemplo)',
+        onClick: () => void demoBuild.confirmResetDemo(),
       },
       icon('refresh', { size: 14 }),
       h('span.demo-ribbon-btn-label', 'Restablecer'),
@@ -76,6 +80,16 @@ async function start() {
   document.body.insertBefore(ribbon(), document.getElementById('app'));
   document.body.classList.add('is-demo');
   await import('../js/main.js');
+  const notice = demoBuild.demoStartNotice?.() ?? null;
+  if (notice) {
+    setTimeout(() => {
+      import('../js/ui.js')
+        .then((ui) => ui.toast(notice, { type: 'info', duration: 0 }))
+        .catch(() => {
+          // the ribbon already says where the data is kept
+        });
+    }, START_NOTICE_DELAY_MS);
+  }
 }
 
 start().catch((err) => {

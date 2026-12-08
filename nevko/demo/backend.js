@@ -22,7 +22,8 @@ import {
 } from '../lib/normalize.js';
 import { APP_VERSION } from './build-info.js';
 import { PdfReaderUnavailable, parsePdfBytes } from './pdf.js';
-import { beginChange, db, save, withSearchKeys } from './store.js';
+import { isSampleCatalogue } from './seed.js';
+import { STORAGE_FAILED_MESSAGE, beginChange, db, discardUnsaved, save, withSearchKeys } from './store.js';
 
 const TOOL_STATUSES = ['all', 'active', 'in_use', 'available', 'inactive'];
 const MAX_QUERY_WORDS = 8;
@@ -198,6 +199,14 @@ function createSession(kind, operatorId = null) {
   return token;
 }
 
+// Removing an expired session and touching lastSeenAt are changes in memory only: the next real
+// change saves them. A read never writes to localStorage: a tab in the background may see the
+// saves of another tab late, and a write from it would store that older state under a new stamp,
+// which the other tab would then reload, losing its last change. The price: a touch that is not
+// saved is lost when the tab reloads the state (another tab saved, a change was rejected, the page
+// was reloaded), so idle time counts from the last saved change of this browser. Sessions last
+// 12 h (admin) and 60 days (operator): only an admin who reads for 12 h without changing anything
+// is asked for the PIN again.
 function resolveSession(token) {
   if (typeof token !== 'string' || token.length < 16 || token.length > 128) return null;
   const state = db();
@@ -208,13 +217,9 @@ function resolveSession(token) {
   const operator = session.operatorId ? state.operators.find((op) => op.id === session.operatorId) : null;
   if (!(idle < ttl) || (session.kind === 'operator' && operator?.active !== 1)) {
     state.sessions = state.sessions.filter((s) => s !== session);
-    save();
     return null;
   }
-  if (idle > TOUCH_INTERVAL_MS) {
-    session.lastSeenAt = nowIso();
-    save();
-  }
+  if (idle > TOUCH_INTERVAL_MS) session.lastSeenAt = nowIso();
   return { kind: session.kind, operatorId: session.operatorId, operatorName: operator?.name ?? null, token };
 }
 
@@ -996,10 +1001,36 @@ function existingTools() {
   }));
 }
 
-/** Import commit (server/importer/sync.js): every row is one unit, paired by matchRows(). */
-function commitImport(rows, { mode, filename }) {
+/**
+ * Demo only: { tools, inUse } while the catalogue is still the sample one (seed.js), else null.
+ * The diff then reports it, so the review can offer to empty it first («Vaciar e importar»).
+ */
+function sampleInfo() {
+  const state = db();
+  if (!isSampleCatalogue(state)) return null;
+  return {
+    tools: state.tools.filter((tool) => tool.active === 1).length,
+    inUse: openCheckouts().size,
+  };
+}
+
+/** Demo only: removes the sample tools, loans, pick lists and imports (operators stay; ids keep counting). */
+function emptyCatalogue() {
+  const state = db();
+  state.tools = [];
+  state.checkouts = [];
+  state.picklist = [];
+  state.imports = [];
+}
+
+/**
+ * Import commit (server/importer/sync.js): every row is one unit, paired by matchRows().
+ * Demo only: `emptyFirst` empties the sample catalogue first, once the rows are known to be valid.
+ */
+function commitImport(rows, { mode, filename, emptyFirst = false }) {
   const { groups } = prepareRows(rows);
   if (groups.size === 0) throw new DemoError(422, 'EMPTY', 'No hay ninguna fila válida para importar.');
+  if (emptyFirst) emptyCatalogue();
   const state = db();
   const now = nowIso();
   const existing = existingTools();
@@ -1053,10 +1084,18 @@ const operatorIdOf = (params) => parseId(params[0]) ?? (() => { throw operatorNo
 
 route('POST', /^\/admin\/import\/parse$/, 'admin', async ({ headers, bytes }) => ok(await parseImport(headers, bytes)), { raw: true });
 
+// Demo only: on the sample catalogue the diff also returns `sample` ({ tools, inUse }) and
+// `emptyFirst` (the diff is then against an empty catalogue: the default, unless the request
+// says emptyFirst: false). On the sample catalogue the commit must say which (emptyFirst true
+// or false: a page that does not know about it gets 409 SAMPLE_CATALOGUE instead of adding the
+// file to the sample); emptyFirst: true on any other catalogue is 409 CATALOGUE_CHANGED.
 route('POST', /^\/admin\/import\/diff$/, 'admin', ({ body }) => {
-  const { rows } = bodyOf(body);
-  assertRows(rows);
-  return ok(computeDiff(existingTools(), rows));
+  const input = bodyOf(body);
+  assertRows(input.rows);
+  const sample = sampleInfo();
+  if (!sample) return ok(computeDiff(existingTools(), input.rows));
+  const emptyFirst = input.emptyFirst !== false;
+  return ok({ ...computeDiff(emptyFirst ? [] : existingTools(), input.rows), sample, emptyFirst });
 }, { jsonLimit: ROWS_JSON_LIMIT });
 
 route('POST', /^\/admin\/import\/commit$/, 'admin', ({ body }) => {
@@ -1065,7 +1104,20 @@ route('POST', /^\/admin\/import\/commit$/, 'admin', ({ body }) => {
   const mode = input.mode ?? 'merge';
   if (!IMPORT_MODES.includes(mode)) throw badRequest('VALIDATION', 'Modo de importación no válido (merge o replace).');
   const filename = typeof input.filename === 'string' ? input.filename : null;
-  const result = commitImport(input.rows, { mode, filename });
+  const sample = sampleInfo();
+  if (input.emptyFirst === true && !sample) {
+    throw conflict(
+      'CATALOGUE_CHANGED',
+      'El catálogo ya no es el de ejemplo: ha cambiado mientras revisabas la importación. Revisa los cambios y vuelve a importar.',
+    );
+  }
+  if (sample && typeof input.emptyFirst !== 'boolean') {
+    throw conflict(
+      'SAMPLE_CATALOGUE',
+      'El catálogo actual es el de ejemplo: revisa la importación, que ahora te deja vaciarlo antes. Si no ves esa opción, recarga la página.',
+    );
+  }
+  const result = commitImport(input.rows, { mode, filename, emptyFirst: input.emptyFirst === true });
   return ok(result, 200, broadcastLater('import'));
 }, { jsonLimit: ROWS_JSON_LIMIT, mutates: true });
 
@@ -1317,6 +1369,7 @@ function readJson(text, limit) {
  */
 export async function handle({ method, path, query, headers, readBody }) {
   let endChange = null;
+  let changing = false;
   try {
     for (const def of routes) {
       if (def.method !== method) continue;
@@ -1331,7 +1384,10 @@ export async function handle({ method, path, query, headers, readBody }) {
       });
       // Changes run one at a time, on the latest data (shared mode: under the lease of every
       // device); the response is sent once the change is applied in memory, while it is saved.
-      if (def.mutates) endChange = await beginChange();
+      if (def.mutates) {
+        endChange = await beginChange();
+        changing = true;
+      }
       const session = def.auth ? requireSession(headers, def.auth) : null;
       let body;
       let bytes = null;
@@ -1342,20 +1398,25 @@ export async function handle({ method, path, query, headers, readBody }) {
         body = readJson(raw ? new TextDecoder().decode(raw) : '', def.jsonLimit ?? JSON_LIMIT);
       }
       const result = await def.handler({ params, query, headers, body, bytes, session });
-      if (def.mutates) save();
+      if (def.mutates && !save()) {
+        // Not stored (storage full): undone below, so the next request does not show it as done.
+        throw new DemoError(507, 'STORAGE_FULL', `${STORAGE_FAILED_MESSAGE} No se ha cambiado nada.`);
+      }
       if (result.event) broadcast(result.event.type, result.event.toolIds);
       return result;
     }
     throw notFound('NOT_FOUND', `Ruta de la API no encontrada: ${method} /api${path}`);
   } catch (err) {
-    if (err instanceof DemoError) {
-      // Rejected changes may still have touched sessions (expired ones are removed).
-      return errorResponse(err);
-    }
+    // A rejected change leaves nothing half done in memory for a later save to store (local
+    // mode: back to the saved state, so an expired session removed by this request comes back
+    // and is removed again by the next one that uses it).
+    if (changing) discardUnsaved();
+    if (err instanceof DemoError) return errorResponse(err);
     console.error(err);
     return errorResponse(new DemoError(500, 'INTERNAL', 'Error interno del servidor. Inténtalo de nuevo.'));
   } finally {
-    // Saves whatever the request changed, even when it was rejected (expired sessions).
+    // Shared mode: ends the change and saves what it left in memory, also when it was rejected
+    // (an expired session it removed). Local mode: nothing left to do (saved above).
     endChange?.().catch((err) => console.error(err));
   }
 }

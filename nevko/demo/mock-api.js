@@ -12,6 +12,8 @@
 
 import { handle, onChange } from './backend.js';
 import {
+  createdSample,
+  dataSummary,
   db,
   deviceCopyInfo,
   initStore,
@@ -223,6 +225,14 @@ async function install() {
     /** True while the data is shared between the user's devices (false: this device only). */
     get shared() {
       return storeMode() === 'shared';
+    },
+    /** True when this visit created the sample data because this browser had none saved. */
+    get createdSample() {
+      return createdSample();
+    },
+    /** What the data holds now: { sample, tools, inUse, imports, history } (for the reset dialog). */
+    summary() {
+      return dataSummary();
     },
     /** fn(mode) when the shared data stops working during the visit. */
     onModeChange(fn) {

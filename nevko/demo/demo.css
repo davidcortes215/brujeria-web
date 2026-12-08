@@ -96,7 +96,7 @@
 }
 
 /* Narrower windows step down so that every text fits on one line, down to 360 px wide
-   (longest case: the «solo en este dispositivo» texts). First the link keeps only «Escríbenos». */
+   (longest case: the «solo en este navegador» texts). First the link keeps only «Escríbenos». */
 @media (max-width: 760px) {
   .demo-ribbon-link-long {
     display: none;
@@ -117,15 +117,10 @@
   }
 }
 
+/* Phones: no room for «Restablecer» with its text, and a bare ↻ reads as «recargar». It stays
+   in Ajustes (Demostración) and in the operator's menu. */
 @media (max-width: 480px) {
   .demo-ribbon-btn {
-    justify-content: center;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-  }
-
-  .demo-ribbon-btn-label {
     display: none;
   }
 }
