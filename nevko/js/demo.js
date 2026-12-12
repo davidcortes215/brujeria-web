@@ -71,9 +71,15 @@ export function demoDataPlace() {
     return { long: 'en este navegador', short: 'en este navegador', from: 'de este navegador', ribbon: ' · solo en este navegador' };
   }
   if (isAppleMobile()) {
-    return { long: 'en esta app, aparte de Safari', short: 'en esta app', from: 'de esta app', ribbon: ' · datos aparte de Safari' };
+    // Not «aparte de Safari»: it is often read as «además de Safari», the opposite.
+    return { long: 'en esta app, no en Safari', short: 'en esta app', from: 'de esta app', ribbon: ' · solo en esta app' };
   }
   return { long: 'en esta app', short: 'en esta app', from: 'de esta app', ribbon: ' · solo en esta app' };
+}
+
+/** iPhone home-screen app: a sentence of its own saying that Safari keeps its data ('' elsewhere). */
+function safariUnchanged() {
+  return isStandaloneApp() && isAppleMobile() ? ' Lo que tengas en Safari no cambia.' : '';
 }
 
 /**
@@ -88,7 +94,7 @@ export function demoStartNotice() {
     return null;
   }
   if (!isStandaloneApp() || !isAppleMobile()) return null;
-  return 'Esta app de la pantalla de inicio guarda sus datos aparte de Safari: empieza con los datos de ejemplo.';
+  return 'Esta app de la pantalla de inicio no comparte sus datos con Safari: empieza con los datos de ejemplo.';
 }
 
 /** What the demo data holds now ({ sample, tools, inUse, imports, history }), or null. */
@@ -142,15 +148,18 @@ export async function confirmEmptyDemo() {
  * Text of the reset dialog, with what is lost in figures: 'Se perderán 1500 útiles, 3 préstamos,
  * 1 importación y el historial de préstamos de este navegador. Después se cargan de nuevo los datos
  * de ejemplo, con sus operarios y su PIN.' ('Se perderá el historial…' for one singular item). On
- * the sample catalogue, only the changes made to it are lost. `fmt` is js/fmt.js (passed in: this module loads it only when needed).
+ * the sample catalogue, only the changes made to it are lost. In the iPhone home-screen app the
+ * place is 'esta app' and a last sentence says that Safari keeps its data. `fmt` is js/fmt.js
+ * (passed in: this module loads it only when needed).
  */
 export function demoResetMessage(fmt, shared = isSharedDemo()) {
   const where = shared ? 'en todos tus dispositivos donde esté abierta la demostración' : demoDataPlace().from;
+  const safari = shared ? '' : safariUnchanged();
   const summary = demoSummary();
   if (!summary || summary.sample) {
     return shared
       ? `Se descartan los cambios (préstamos, operarios…) ${where} y se cargan de nuevo los datos de ejemplo.`
-      : `Se descartan los cambios hechos ${demoDataPlace().long} (préstamos, operarios…) y se cargan de nuevo los datos de ejemplo.`;
+      : `Se descartan los cambios hechos ${demoDataPlace().short} (préstamos, operarios…) y se cargan de nuevo los datos de ejemplo.${safari}`;
   }
   // [text, singular]: the verb agrees with a list of one singular item ('Se perderá el historial').
   const parts = [
@@ -161,11 +170,15 @@ export function demoResetMessage(fmt, shared = isSharedDemo()) {
   ].filter(Boolean);
   // The sample data replaces the operators and the admin PIN too (they are not in the counts).
   const withPeople = 'con sus operarios y su PIN';
-  if (!parts.length) return `Se cargan de nuevo los datos de ejemplo ${shared ? where : demoDataPlace().long}, ${withPeople}.`;
+  if (!parts.length) {
+    return shared
+      ? `Se cargan de nuevo los datos de ejemplo, ${withPeople}, ${where}.`
+      : `Se cargan de nuevo ${demoDataPlace().short} los datos de ejemplo, ${withPeople}.${safari}`;
+  }
   const texts = parts.map(([text]) => text);
   const list = texts.length === 1 ? texts[0] : `${texts.slice(0, -1).join(', ')} y ${texts.at(-1)}`;
   const verb = parts.length === 1 && parts[0][1] ? 'Se perderá' : 'Se perderán';
-  return `${verb} ${list} ${where}. Después se cargan de nuevo los datos de ejemplo, ${withPeople}.`;
+  return `${verb} ${list} ${where}. Después se cargan de nuevo los datos de ejemplo, ${withPeople}.${safari}`;
 }
 
 /** Asks for confirmation (app dialog), with what is lost in figures, and resets the demo. */

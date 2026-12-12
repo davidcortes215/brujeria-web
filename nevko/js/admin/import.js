@@ -276,27 +276,36 @@ function sampleTitle(sample) {
   return `El catálogo actual es el de ejemplo (${fmt.tools(sample.tools)}, ${fmt.number(sample.inUse)} en uso)`;
 }
 
+/** Demo only: the sample notice while the diff it depends on is on its way, or when it failed. */
+const SAMPLE_COMPARING = 'Comparando tu archivo con el catálogo de ejemplo…';
+const SAMPLE_NOT_COMPARED = 'No se ha podido comparar tu archivo con el catálogo de ejemplo.';
+
 /**
  * Demo only: what happens to the sample tools when the catalogue is not emptied first (merge:
  * they stay; replace: those missing from the file are deactivated, counted by the diff).
  */
 function sampleKeptText(session) {
+  // No Código column: no diff is requested, so nothing is being compared either.
+  if (!session.roles?.includes('code')) return 'Asigna la columna Código para ver qué pasa con el catálogo de ejemplo.';
   const replacing = session.mode === 'replace';
   const c = session.diff?.sample && session.diff.emptyFirst === false ? session.diff.counts : null;
   // Tools in the file (the same with or without emptying first): 0 cannot be imported.
-  const valid = session.diff ? validCount(session.diff) : null;
+  const valid = knownValid(session);
   if (valid === 0) return 'Tu archivo no tiene útiles válidos: no cambia nada y se conservan los préstamos de ejemplo.';
+  // Everything else depends on the diff for this choice: until it arrives a neutral text, so that
+  // the notice never says what the diff then contradicts (e.g. «se sumará» for a tool already there).
+  if (!c) return session.diffError && !session.diffPending ? SAMPLE_NOT_COMPARED : SAMPLE_COMPARING;
   const one = valid === 1;
-  if (c && !c.new && !c.updated && !(replacing && c.missing)) {
+  if (!c.new && !c.updated && !(replacing && c.missing)) {
     if (!c.missing) return 'Tu archivo coincide con el catálogo de ejemplo: no cambia nada y se conservan sus préstamos.';
     return one
       ? 'El útil de tu archivo ya está en el de ejemplo, sin cambios: no cambia nada y se conservan sus préstamos.'
       : 'Todos los útiles de tu archivo ya están en el de ejemplo, sin cambios: no cambia nada y se conservan sus préstamos.';
   }
   // Some of the file's tools may not change (c.unchanged): then only those that change are updated.
-  const updated = c?.unchanged ? 'se actualizan los que cambian' : 'se actualizan';
+  const updated = c.unchanged ? 'se actualizan los que cambian' : 'se actualizan';
   if (!replacing) {
-    if (c && !c.new) {
+    if (!c.new) {
       return one
         ? 'El útil de tu archivo ya está en el de ejemplo: se actualiza y conserva sus préstamos.'
         : `Todos los útiles de tu archivo ya están en el de ejemplo: ${updated} y conservan sus préstamos.`;
@@ -305,7 +314,6 @@ function sampleKeptText(session) {
       ? 'El útil de tu archivo se sumará a los de ejemplo, que se conservan con sus préstamos.'
       : 'Los útiles de tu archivo se sumarán a los de ejemplo, que se conservan con sus préstamos.';
   }
-  if (!c) return 'Los útiles de ejemplo que no estén en tu archivo se darán de baja.';
   if (!c.missing) {
     return c.updated
       ? `Todos los útiles de ejemplo están en tu archivo: ${updated} y conservan sus préstamos.`
@@ -319,6 +327,22 @@ function sampleKeptText(session) {
 function validCount(diff) {
   const c = diff?.counts ?? {};
   return (c.new ?? 0) + (c.updated ?? 0) + (c.unchanged ?? 0);
+}
+
+/**
+ * Demo only: tools in the file, also while the diff for the other choice of «Vaciar antes…» is on
+ * its way (the count is the same with both: the last one known); null before the first diff.
+ */
+function knownValid(session) {
+  return session.diff ? validCount(session.diff) : session.lastValid ?? null;
+}
+
+/**
+ * Replace mode deactivates the tools missing from the file. Demo only: not when the file has no
+ * valid tools (nothing can be imported, so nothing is deactivated either).
+ */
+function replacesMissing(session) {
+  return session.mode === 'replace' && !(isDemo() && session.diff && validCount(session.diff) === 0);
 }
 
 function columnName(parse, index) {
@@ -750,10 +774,12 @@ export function mountImport(root, env) {
       sampleSection.hidden = !sample;
       if (!sample) return;
       const empty = s().emptyFirst !== false;
-      const nothingValid = Boolean(s().diff) && validCount(s().diff) === 0; // cannot be imported: nothing is emptied
+      // Emptying is said once the count of valid tools is known (0: nothing is emptied either);
+      // sampleKeptText() says the rest, or a neutral text while the diff is on its way.
+      const valid = knownValid(s());
       sampleTitleEl.textContent = sampleTitle(sample);
-      sampleTextEl.textContent = empty && !nothingValid
-        ? `Se vaciará antes de importar: el catálogo quedará solo con ${validCount(s().diff) === 1 ? 'el útil' : 'los útiles'} de tu archivo.`
+      sampleTextEl.textContent = empty && valid > 0
+        ? `Se vaciará antes de importar: el catálogo quedará solo con ${valid === 1 ? 'el útil' : 'los útiles'} de tu archivo.`
         : sampleKeptText(s());
       sampleCheck.checked = empty;
       sampleChoice.classList.toggle('is-selected', empty);
@@ -816,7 +842,7 @@ export function mountImport(root, env) {
       const missingInUse = diff?.counts?.missingInUse ?? 0;
       replace(
         modeWarning,
-        mode === 'replace' && missing > 0
+        replacesMissing(s()) && missing > 0
           ? alertBox({
               type: 'warning',
               title: plural(missing, 'Se dará de baja 1 útil', (n) => `Se darán de baja ${n} útiles`),
@@ -921,6 +947,14 @@ export function mountImport(root, env) {
       if (other >= 0 && other !== column) roles[other] = previous;
     }
     roles[column] = role;
+    if (isDemo()) {
+      // Demo only (the sample notice uses lastValid): other columns may change the count of valid
+      // tools, and a diff still on its way was made with the old ones: it must not bring it back.
+      // (The real app keeps its behaviour: there such a diff may still show for a moment.)
+      diffController?.abort();
+      diffController = null;
+      s().lastValid = null;
+    }
     s().diff = null;
     s().diffError = null;
     view?.updatePreview();
@@ -953,6 +987,7 @@ export function mountImport(root, env) {
       });
       if (destroyed || diffController !== mine || s() !== session) return;
       session.diff = diff;
+      if (isDemo()) session.lastValid = validCount(diff); // demo only: see knownValid()
       session.diffError = null;
       // Demo only: the sample catalogue (the diff was made against an empty one when emptyFirst).
       session.sample = diff?.sample ?? null;
@@ -1006,7 +1041,7 @@ export function mountImport(root, env) {
       return h('div.loading-block.adm-diff-loading', spinner({ size: 'lg', label: 'Comparando' }), h('span', 'Comparando con el catálogo…'));
     }
     const { counts = {}, changes = [], multiUnit = [], invalid = [], truncated = [], similar = [] } = session.diff;
-    const isReplace = session.mode === 'replace';
+    const isReplace = replacesMissing(session);
     const updatedHint = [
       counts.renamed ? plural(counts.renamed, '1 renombrado', (n) => `${n} renombrados`) : null,
       counts.reactivated ? plural(counts.reactivated, '1 se reactiva', (n) => `${n} se reactivan`) : null,
@@ -1149,7 +1184,7 @@ export function mountImport(root, env) {
   /** Changes that the import applies: new + updated (+ missing ones in replace mode). */
   function realChangeCount(session) {
     const c = session.diff?.counts ?? {};
-    return (c.new ?? 0) + (c.updated ?? 0) + (session.mode === 'replace' ? c.missing ?? 0 : 0);
+    return (c.new ?? 0) + (c.updated ?? 0) + (replacesMissing(session) ? c.missing ?? 0 : 0);
   }
 
   function changesDisclosure(session, changes) {
@@ -1181,7 +1216,7 @@ export function mountImport(root, env) {
   }
 
   function changeGroups(session, changes) {
-    const isReplace = session.mode === 'replace';
+    const isReplace = replacesMissing(session);
     const counts = session.diff?.counts ?? {};
     const groups = [
       ['new', 'Nuevos', counts.new],

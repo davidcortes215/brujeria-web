@@ -199,27 +199,59 @@ function createSession(kind, operatorId = null) {
   return token;
 }
 
-// Removing an expired session and touching lastSeenAt are changes in memory only: the next real
-// change saves them. A read never writes to localStorage: a tab in the background may see the
-// saves of another tab late, and a write from it would store that older state under a new stamp,
-// which the other tab would then reload, losing its last change. The price: a touch that is not
-// saved is lost when the tab reloads the state (another tab saved, a change was rejected, the page
-// was reloaded), so idle time counts from the last saved change of this browser. Sessions last
-// 12 h (admin) and 60 days (operator): only an admin who reads for 12 h without changing anything
-// is asked for the PIN again.
+/**
+ * Margin of pruneSessions(): in shared mode, another device wrote lastSeenAt with its own clock,
+ * which may be off by a day or more. The purge only cleans up: it must never end a session in use.
+ */
+const PRUNE_MARGIN_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * A session that can no longer be used: idle for too long (12 h admin, 60 days operator, plus
+ * `margin`) or its operator is inactive.
+ */
+function sessionExpired(state, session, now = Date.now(), margin = 0) {
+  const ttl = (session.kind === 'admin' ? ADMIN_SESSION_TTL_MS : OPERATOR_SESSION_TTL_MS) + margin;
+  if (!(now - Date.parse(session.lastSeenAt) < ttl)) return true;
+  return session.kind === 'operator' && state.operators.find((op) => op.id === session.operatorId)?.active !== 1;
+}
+
+/**
+ * Removes (in memory) the sessions that no request uses any more (their device was reset, or
+ * forgot its token): handle() calls it before saving each change, so none stays saved forever
+ * (resetData, initStore, uploadDeviceCopy and goLocal do not: the next change does it). With 7
+ * days of margin: the exact limit is checked by resolveSession() on the device that uses the
+ * token, with the clock that wrote its lastSeenAt; a device whose clock is off must not end the
+ * others' sessions.
+ */
+function pruneSessions(state) {
+  const now = Date.now();
+  const kept = state.sessions.filter((s) => !sessionExpired(state, s, now, PRUNE_MARGIN_MS));
+  if (kept.length !== state.sessions.length) state.sessions = kept;
+}
+
+// Removing an expired session and touching lastSeenAt are changes in memory only, stored by the
+// next change that this tab saves (pruneSessions() then also removes, 7 days after they expire,
+// the sessions that no request uses). A read never writes to localStorage: a tab in the background may see the saves of
+// another tab late, and a write from it would store that older state under a new stamp, which the
+// other tab would then reload, losing its last change. (The one change a tab makes with nobody
+// acting on it is the sign-out after inactivity on a shared device, public/js/main.js onIdle: it
+// may run in a tab in the background, with that risk if two tabs write at almost the same time.)
+// The price: a touch not saved yet is lost when its tab reloads the state (another tab saved, a
+// change of its own was rejected, the page was reloaded); idle time then counts from the lastSeenAt
+// saved last: the last change saved by a tab that had touched the session, or the sign-in. The same
+// holds for both kinds (12 h admin, 60 days operator): in practice only an admin who reads for 12 h
+// without changing anything is asked for the PIN again.
 function resolveSession(token) {
   if (typeof token !== 'string' || token.length < 16 || token.length > 128) return null;
   const state = db();
   const session = state.sessions.find((s) => s.token === token);
   if (!session) return null;
-  const ttl = session.kind === 'admin' ? ADMIN_SESSION_TTL_MS : OPERATOR_SESSION_TTL_MS;
-  const idle = Date.now() - Date.parse(session.lastSeenAt);
-  const operator = session.operatorId ? state.operators.find((op) => op.id === session.operatorId) : null;
-  if (!(idle < ttl) || (session.kind === 'operator' && operator?.active !== 1)) {
+  if (sessionExpired(state, session)) {
     state.sessions = state.sessions.filter((s) => s !== session);
     return null;
   }
-  if (idle > TOUCH_INTERVAL_MS) session.lastSeenAt = nowIso();
+  if (Date.now() - Date.parse(session.lastSeenAt) > TOUCH_INTERVAL_MS) session.lastSeenAt = nowIso();
+  const operator = session.operatorId ? state.operators.find((op) => op.id === session.operatorId) : null;
   return { kind: session.kind, operatorId: session.operatorId, operatorName: operator?.name ?? null, token };
 }
 
@@ -1398,6 +1430,7 @@ export async function handle({ method, path, query, headers, readBody }) {
         body = readJson(raw ? new TextDecoder().decode(raw) : '', def.jsonLimit ?? JSON_LIMIT);
       }
       const result = await def.handler({ params, query, headers, body, bytes, session });
+      if (def.mutates) pruneSessions(db()); // saved with the change (shared mode: when it ends)
       if (def.mutates && !save()) {
         // Not stored (storage full): undone below, so the next request does not show it as done.
         throw new DemoError(507, 'STORAGE_FULL', `${STORAGE_FAILED_MESSAGE} No se ha cambiado nada.`);
